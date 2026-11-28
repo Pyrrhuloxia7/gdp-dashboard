@@ -1,160 +1,554 @@
-import streamlit as st
-import pandas as pd
 import math
+from contextlib import contextmanager
 from pathlib import Path
-import rasterio
+
 import numpy as np
+import pandas as pd
+import rasterio
+import streamlit as st
+from rasterio.io import MemoryFile
+from rasterio.warp import transform as warp_transform
 
-# Set the title and favicon that appear in the Browser's tab bar.
-st.set_page_config(
-    page_title='Green Space Project',
-    page_icon='🛰️', # This is an emoji shortcode. Could be a URL too.
-  
-)
+# Band order of the supplied five-band GeoTIFFs (1-indexed):
+# 1 = NIR (nir08), 2 = Red, 3 = Green, 4 = Blue, 5 = Surface temperature (lwir11)
+DEFAULT_BANDS = {"nir": 1, "red": 2, "green": 3, "blue": 4, "temp": 5}
 
-# -----------------------------------------------------------------------------
-# Declare some useful functions.
 
-def readimage(filename):
-    dataset = rasterio.open(filename)
-    nir = np.array(dataset.read(1))
-    red = np.array(dataset.read(2))
-    green = np.array(dataset.read(3))
-    blue = np.array(dataset.read(4))
-    surftemp = np.array(dataset.read(5))
-    return nir, red, green, blue, surftemp
-@st.cache_data
+# ----------------------------------------------------------------------------
+# Metadata helpers
+# ----------------------------------------------------------------------------
+def parse_metadata_lines(text: str) -> dict:
+    """Parse `key: value` or `key=value` lines. Splits on whichever separator appears first,
+    so values that contain a colon (e.g., timestamps) are kept intact."""
+    info = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        seps = [(line.index(s), s) for s in (":", "=") if s in line]
+        if not seps:
+            continue
+        _, sep = min(seps)
+        k, v = line.split(sep, 1)
+        info[k.strip().lower()] = v.strip()
+    return info
 
-def get_gdp_data():
-    """Grab GDP data from a CSV file.
 
-    This uses caching to avoid having to read the file every time. If we were
-    reading from an HTTP endpoint instead of a file, it's a good idea to set
-    a maximum age to the cache with the TTL argument: @st.cache_data(ttl='1d')
-    """
+def parse_metadata_text(meta_path: Path) -> dict:
+    """Parse an optional companion metadata text file on disk."""
+    if meta_path and meta_path.exists() and meta_path.is_file():
+        return parse_metadata_lines(meta_path.read_text(encoding="utf-8", errors="ignore"))
+    return {}
 
-    # Instead of a CSV on disk, you could read from an HTTP endpoint here too.
-    DATA_FILENAME = Path(__file__).parent/'data/gdp_data.csv'
-    raw_gdp_df = pd.read_csv(DATA_FILENAME)
 
-    MIN_YEAR = 1960
-    MAX_YEAR = 2022
+def parse_metadata_text_from_bytes(raw_bytes: bytes) -> dict:
+    """Parse uploaded metadata bytes."""
+    return parse_metadata_lines(raw_bytes.decode("utf-8", errors="ignore"))
 
-    # The data above has columns like:
-    # - Country Name
-    # - Country Code
-    # - [Stuff I don't care about]
-    # - GDP for 1960
-    # - GDP for 1961
-    # - GDP for 1962
-    # - ...
-    # - GDP for 2022
-    #
-    # ...but I want this instead:
-    # - Country Name
-    # - Country Code
-    # - Year
-    # - GDP
-    #
-    # So let's pivot all those year-columns into two: Year and GDP
-    gdp_df = raw_gdp_df.melt(
-        ['Country Code'],
-        [str(x) for x in range(MIN_YEAR, MAX_YEAR + 1)],
-        'Year',
-        'GDP',
+
+def _as_float(value, default: float) -> float:
+    """Convert to float, falling back to the default if the value is missing or malformed."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+@contextmanager
+def open_raster(source):
+    """Open a Path or a Streamlit UploadedFile. Uploads are read from their bytes every time,
+    so repeated opens never depend on the stream's current position."""
+    if hasattr(source, "getvalue"):
+        with MemoryFile(source.getvalue()) as mem:
+            with mem.open() as src:
+                yield src
+    else:
+        with rasterio.open(source) as src:
+            yield src
+
+
+def extract_image_identity(source, filename: str, meta_dict: dict) -> dict:
+    """Extract filename, location, acquisition date, and scaling metadata."""
+    location = (
+        meta_dict.get("location")
+        or meta_dict.get("site")
+        or meta_dict.get("place")
+        or meta_dict.get("coordinates")
+    )
+    acq_date = (
+        meta_dict.get("acquisition_date")
+        or meta_dict.get("date")
+        or meta_dict.get("acquired")
     )
 
-    # Convert years from string to integers
-    gdp_df['Year'] = pd.to_numeric(gdp_df['Year'])
+    refl_scale = _as_float(meta_dict.get("refl_scale"), 2.75e-5)
+    refl_offset = _as_float(meta_dict.get("refl_offset"), -0.2)
+    temp_scale = _as_float(meta_dict.get("temp_scale"), 0.00341802)
+    temp_offset = _as_float(meta_dict.get("temp_offset"), 149.0)
 
-    return gdp_df
+    try:
+        with open_raster(source) as src:
+            tags = src.tags()
+            if not location:
+                location = tags.get("LOCATION") or tags.get("SITE") or tags.get("PLACE")
+            if not acq_date:
+                acq_date = tags.get("ACQUISITION_DATE") or tags.get("DATE") or tags.get("DATETIME")
+            if "refl_scale" not in meta_dict and "REFL_SCALE" in tags:
+                refl_scale = _as_float(tags["REFL_SCALE"], refl_scale)
+            if "refl_offset" not in meta_dict and "REFL_OFFSET" in tags:
+                refl_offset = _as_float(tags["REFL_OFFSET"], refl_offset)
+            if "temp_scale" not in meta_dict and "TEMP_SCALE" in tags:
+                temp_scale = _as_float(tags["TEMP_SCALE"], temp_scale)
+            if "temp_offset" not in meta_dict and "TEMP_OFFSET" in tags:
+                temp_offset = _as_float(tags["TEMP_OFFSET"], temp_offset)
+            if not location and src.bounds is not None:
+                cx = 0.5 * (src.bounds.left + src.bounds.right)
+                cy = 0.5 * (src.bounds.top + src.bounds.bottom)
+                # Landsat GeoTIFFs are usually in UTM (meters); convert to lat/lon for display.
+                if src.crs is not None and not src.crs.is_geographic:
+                    converted = warp_transform(src.crs, "EPSG:4326", [cx], [cy])
+                    cx, cy = float(converted[0][0]), float(converted[1][0])
+                location = f"Center (lat {cy:.4f}, lon {cx:.4f})"
+    except Exception:
+        pass
 
-gdp_df = get_gdp_data()
-
-# -----------------------------------------------------------------------------
-# Draw the actual page
-
-# Set the title that appears at the top of the page.
-st.title(":green[Green Space vs. Temperature]", text_alignment="center")
-st.write("Analyzing satellite data to find the correlation between vegetation (measured as NDVI) and surface temperature")
-
-
-
-# Add some spacing
-''
-''
-
-min_value = gdp_df['Year'].min()
-max_value = gdp_df['Year'].max()
-
-from_year, to_year = st.slider(
-    'Which years are you interested in?',
-    min_value=min_value,
-    max_value=max_value,
-    value=[min_value, max_value])
-
-countries = gdp_df['Country Code'].unique()
-
-if not len(countries):
-    st.warning("Select at least one country")
-
-selected_countries = st.multiselect(
-    'Which countries would you like to view?',
-    countries,
-    ['DEU', 'FRA', 'GBR', 'BRA', 'MEX', 'JPN'])
-
-''
-''
-''
-
-# Filter the data
-filtered_gdp_df = gdp_df[
-    (gdp_df['Country Code'].isin(selected_countries))
-    & (gdp_df['Year'] <= to_year)
-    & (from_year <= gdp_df['Year'])
-]
-
-st.header('How Green Space Affects Temperature', divider='gray')
-
-''
-
-st.line_chart(
-    filtered_gdp_df,
-    x='Year',
-    y='GDP',
-    color='Country Code',
-)
-
-''
-''
+    return {
+        "filename": filename,
+        "location": location or "Not supplied",
+        "acquisition_date": acq_date or "Not supplied",
+        "refl_scale": refl_scale,
+        "refl_offset": refl_offset,
+        "temp_scale": temp_scale,
+        "temp_offset": temp_offset,
+    }
 
 
-first_year = gdp_df[gdp_df['Year'] == from_year]
-last_year = gdp_df[gdp_df['Year'] == to_year]
+# ----------------------------------------------------------------------------
+# Natural-color display
+# ----------------------------------------------------------------------------
+def stretch_rgb_2_98(red: np.ndarray, green: np.ndarray, blue: np.ndarray) -> np.ndarray:
+    """
+    Build an RGB image with channels in (R, G, B) order.
+    Per channel, stretch valid pixels from the 2nd percentile -> 0 to the 98th percentile -> 255,
+    clip to [0, 255], convert to uint8, handle zero contrast safely, and render missing RGB
+    pixels in bright magenta (255, 0, 255) so they stand out. Display only.
+    """
+    rgb_stack = np.stack([red, green, blue], axis=-1).astype(np.float64)
+    missing_mask = ~np.all(np.isfinite(rgb_stack), axis=-1)
 
-st.header(f'GDP in {to_year}', divider='gray')
-
-''
-
-cols = st.columns(4)
-
-for i, country in enumerate(selected_countries):
-    col = cols[i % len(cols)]
-
-    with col:
-        first_gdp = first_year[first_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
-        last_gdp = last_year[last_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
-
-        if math.isnan(first_gdp):
-            growth = 'n/a'
-            delta_color = 'off'
+    out = np.zeros_like(rgb_stack, dtype=np.float64)
+    for c in range(3):
+        ch = rgb_stack[:, :, c]
+        valid = ch[np.isfinite(ch) & (~missing_mask)]
+        if valid.size == 0:
+            out[:, :, c] = 0.0
+            continue
+        p2, p98 = np.percentile(valid, [2.0, 98.0])
+        span = p98 - p2
+        if math.isclose(float(span), 0.0) or span <= 0.0:
+            out[:, :, c] = 128.0
         else:
-            growth = f'{last_gdp / first_gdp:,.2f}x'
-            delta_color = 'normal'
+            out[:, :, c] = np.clip((ch - p2) / span * 255.0, 0.0, 255.0)
 
-        st.metric(
-            label=f'{country} GDP',
-            value=f'{last_gdp:,.0f}B',
-            delta=growth,
-            delta_color=delta_color
+    out = np.nan_to_num(out, nan=0.0, posinf=255.0, neginf=0.0)
+    uint8_img = np.clip(np.rint(out), 0, 255).astype(np.uint8)
+
+    uint8_img[missing_mask] = (255, 0, 255)
+    return uint8_img
+
+
+# ----------------------------------------------------------------------------
+# Per-image analysis
+# ----------------------------------------------------------------------------
+def analyze_raster(
+    source,
+    filename: str,
+    meta_dict: dict,
+    band_map: dict,
+    ndvi_thresh: float,
+    temp_thresh_f: float,
+    grid_size: int,
+):
+    """Load a 5-band GeoTIFF once, convert bands once, compute metrics, NDVI, temp (F), and regional pairs."""
+    identity = extract_image_identity(source, filename, meta_dict)
+
+    try:
+        with open_raster(source) as src:
+            max_needed = max(band_map.values())
+            if src.count < max_needed:
+                return None, f"**{filename}**: Raster has {src.count} band(s), but band {max_needed} is required."
+
+            raw_bands = {name: src.read(idx).astype(np.float64) for name, idx in band_map.items()}
+            nodata = src.nodata
+    except Exception as exc:
+        return None, f"**{filename}**: Failed to open or read TIFF (`{exc}`)."
+
+    # Mask missing data once per band. If the file declares no nodata value, use 0,
+    # the documented Landsat Collection 2 fill value.
+    fill = nodata if nodata is not None else 0
+    for arr in raw_bands.values():
+        arr[arr == fill] = np.nan
+        arr[~np.isfinite(arr)] = np.nan
+
+    # Apply reflectance & temperature conversions exactly once, using metadata.
+    r_scale, r_off = identity["refl_scale"], identity["refl_offset"]
+    t_scale, t_off = identity["temp_scale"], identity["temp_offset"]
+
+    red_refl = raw_bands["red"] * r_scale + r_off
+    green_refl = raw_bands["green"] * r_scale + r_off
+    blue_refl = raw_bands["blue"] * r_scale + r_off
+    nir_refl = raw_bands["nir"] * r_scale + r_off
+
+    # Surface temperature: scaled DN -> Kelvin -> Celsius -> Fahrenheit
+    temp_k = raw_bands["temp"] * t_scale + t_off
+    temp_f = (temp_k - 273.15) * (9.0 / 5.0) + 32.0
+
+    # Exclude missing or negative red/NIR from NDVI and paired regional means (NaN, never clipped).
+    neg_rn_mask = (
+        np.isnan(red_refl) | np.isnan(nir_refl) | (red_refl < 0.0) | (nir_refl < 0.0)
+    )
+    denom = red_refl + nir_refl
+    ndvi = np.full(red_refl.shape, np.nan, dtype=np.float64)
+    valid_ndvi_calc = (~neg_rn_mask) & (np.abs(denom) > 1e-12)
+    ndvi[valid_ndvi_calc] = (nir_refl[valid_ndvi_calc] - red_refl[valid_ndvi_calc]) / denom[valid_ndvi_calc]
+
+    # Temperature validity (finite and physically plausible)
+    valid_temp_mask = np.isfinite(temp_f) & (temp_f > -150.0)
+    temp_clean = np.where(valid_temp_mask, temp_f, np.nan)
+
+    valid_ndvi_vals = ndvi[np.isfinite(ndvi)]
+    valid_temp_vals = temp_clean[np.isfinite(temp_clean)]
+
+    if valid_ndvi_vals.size == 0 or valid_temp_vals.size == 0:
+        return None, f"**{filename}**: Insufficient valid pixels after excluding missing/negative-reflectance values."
+
+    total_pixels = red_refl.size
+    mean_ndvi = float(np.mean(valid_ndvi_vals))
+    veg_pct = float(np.mean(valid_ndvi_vals >= ndvi_thresh) * 100.0)
+    ndvi_valid_pct = float(valid_ndvi_vals.size / total_pixels * 100.0)
+
+    mean_temp_f = float(np.mean(valid_temp_vals))
+    hot_pct = float(np.mean(valid_temp_vals > temp_thresh_f) * 100.0)
+    temp_valid_pct = float(valid_temp_vals.size / total_pixels * 100.0)
+
+    # Regional grid: paired regional means of NDVI and temperature
+    h, w = int(ndvi.shape[0]), int(ndvi.shape[-1])  # rows, columns
+    r_edges = np.linspace(0, h, grid_size + 1, dtype=int)
+    c_edges = np.linspace(0, w, grid_size + 1, dtype=int)
+
+    reg_ndvi, reg_temp = [], []
+    for r0, r1 in zip(r_edges[:-1], r_edges[1:]):
+        for c0, c1 in zip(c_edges[:-1], c_edges[1:]):
+            if r1 <= r0 or c1 <= c0:
+                continue
+            cell_ndvi = ndvi[r0:r1, c0:c1]
+            cell_temp = temp_clean[r0:r1, c0:c1]
+            paired_mask = np.isfinite(cell_ndvi) & np.isfinite(cell_temp)
+            if np.any(paired_mask):
+                reg_ndvi.append(float(np.mean(cell_ndvi[paired_mask])))
+                reg_temp.append(float(np.mean(cell_temp[paired_mask])))
+
+    reg_ndvi_arr = np.array(reg_ndvi, dtype=np.float64)
+    reg_temp_arr = np.array(reg_temp, dtype=np.float64)
+
+    if reg_ndvi_arr.size >= 2:
+        sample_cov = float(np.cov(reg_ndvi_arr, reg_temp_arr, ddof=1)[0, 1])  # sample covariance
+    else:
+        sample_cov = float("nan")
+
+    rgb_uint8 = stretch_rgb_2_98(red_refl, green_refl, blue_refl)
+
+    return {
+        **identity,
+        "rgb": rgb_uint8,
+        "ndvi": ndvi,
+        "temp_f": temp_clean,
+        "mean_ndvi": mean_ndvi,
+        "veg_pct": veg_pct,
+        "ndvi_valid_count": int(valid_ndvi_vals.size),
+        "ndvi_valid_pct": ndvi_valid_pct,
+        "mean_temp_f": mean_temp_f,
+        "hot_pct": hot_pct,
+        "temp_valid_count": int(valid_temp_vals.size),
+        "temp_valid_pct": temp_valid_pct,
+        "total_pixels": int(total_pixels),
+        "reg_ndvi": reg_ndvi_arr,
+        "reg_temp": reg_temp_arr,
+        "sample_cov": sample_cov,
+    }, None
+
+
+# ----------------------------------------------------------------------------
+# Plot helper
+# ----------------------------------------------------------------------------
+def draw_map(plt, data, cmap, vmin, vmax, title, cbar_label, figsize):
+    """Draw a map with axis labels and a colorbar on a shared color scale."""
+    fig, ax = plt.subplots(figsize=figsize)
+    im = ax.imshow(data, cmap=cmap, vmin=vmin, vmax=vmax)
+    ax.set_title(title)
+    ax.set_xlabel("Column (px)")
+    ax.set_ylabel("Row (px)")
+    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04).set_label(cbar_label)
+    plt.tight_layout()
+    st.pyplot(fig)
+    plt.close(fig)
+
+
+# ----------------------------------------------------------------------------
+# App
+# ----------------------------------------------------------------------------
+def main():
+    import matplotlib.pyplot as plt
+
+    st.set_page_config(page_title="Green Space Comparison App", layout="wide")
+    st.title("Green Space: Satellite Vegetation & Surface Temperature Comparison")
+    st.caption(
+        "Compare two or more five-band Landsat Collection 2 Level-2 GeoTIFF images across whole-image metrics "
+        "and intra-image regional relationships."
+    )
+
+    # Sidebar controls
+    st.sidebar.header("1. Select or Upload GeoTIFFs (2+)")
+    source_mode = st.sidebar.radio("Input source:", ["Upload Files", "Local Directory / Paths"])
+
+    selected_items = []  # list of dicts: {name, source, meta_dict}
+
+    if source_mode == "Upload Files":
+        uploaded_tifs = st.sidebar.file_uploader(
+            "Select two or more .tif / .tiff files",
+            type=["tif", "tiff"],
+            accept_multiple_files=True,
         )
+        uploaded_txts = st.sidebar.file_uploader(
+            "Optional companion metadata .txt files (matched by stem)",
+            type=["txt"],
+            accept_multiple_files=True,
+        )
+        txt_lookup = {Path(f.name).stem: parse_metadata_text_from_bytes(f.getvalue()) for f in (uploaded_txts or [])}
+
+        for uf in uploaded_tifs or []:
+            selected_items.append({
+                "name": uf.name,
+                "source": uf,
+                "meta_dict": txt_lookup.get(Path(uf.name).stem, {}),
+            })
+    else:
+        folder_str = st.sidebar.text_input("Folder path containing .tif files:", value="data")
+        folder_path = Path(folder_str)
+        if folder_path.exists() and folder_path.is_dir():
+            tif_files = sorted(list(folder_path.glob("*.tif")) + list(folder_path.glob("*.tiff")))
+            chosen_names = st.sidebar.multiselect(
+                "Choose two or more GeoTIFFs:",
+                options=[p.name for p in tif_files],
+                default=[p.name for p in tif_files[:2]],
+            )
+            for name in chosen_names:
+                p = folder_path / name
+                selected_items.append({
+                    "name": p.name,
+                    "source": p,
+                    "meta_dict": parse_metadata_text(p.with_suffix(".txt")),
+                })
+        else:
+            st.sidebar.info(f"Directory `{folder_str}` not found yet. Upload files or enter a valid folder path.")
+
+    st.sidebar.header("2. Band Mapping (5-Band Format)")
+    b_nir = st.sidebar.number_input("NIR Band (nir08)", min_value=1, max_value=10, value=DEFAULT_BANDS["nir"], step=1)
+    b_red = st.sidebar.number_input("Red Band (red)", min_value=1, max_value=10, value=DEFAULT_BANDS["red"], step=1)
+    b_green = st.sidebar.number_input("Green Band (green)", min_value=1, max_value=10, value=DEFAULT_BANDS["green"], step=1)
+    b_blue = st.sidebar.number_input("Blue Band (blue)", min_value=1, max_value=10, value=DEFAULT_BANDS["blue"], step=1)
+    b_temp = st.sidebar.number_input("Surface Temp Band (lwir11)", min_value=1, max_value=10, value=DEFAULT_BANDS["temp"], step=1)
+
+    st.sidebar.header("3. Thresholds & Regional Grid")
+    ndvi_thresh = st.sidebar.slider("Vegetation NDVI Threshold (>=)", min_value=-0.2, max_value=0.9, value=0.30, step=0.05)
+    temp_thresh_f = st.sidebar.number_input("High Surface Temp Threshold (> °F)", value=120.0, step=5.0)
+    grid_size = st.sidebar.slider("Regional Grid Size (N x N)", min_value=2, max_value=20, value=6, step=1)
+
+    # State threshold rules clearly
+    st.markdown(
+        f"**Analysis Rules:** Pixels with negative Red or NIR reflectance (`< 0`) or missing values are set to `NaN` "
+        f"(never clipped) and excluded from NDVI and paired regional means. Vegetation is defined as **NDVI >= {ndvi_thresh:.2f}**, "
+        f"high surface temperature as **> {temp_thresh_f:.1f} °F**, and regional summaries use a **{grid_size}x{grid_size}** grid per image."
+    )
+
+    band_map = {
+        "red": int(b_red),
+        "green": int(b_green),
+        "blue": int(b_blue),
+        "nir": int(b_nir),
+        "temp": int(b_temp),
+    }
+    if len(set(band_map.values())) < len(band_map):
+        st.error("Each of red, green, blue, NIR, and temperature must use a different band number.")
+        return
+
+    if len(selected_items) < 2:
+        st.warning("Please select or upload **at least two** GeoTIFF images to run a comparison.")
+        return
+
+    results = []
+    error_messages = []
+    for item in selected_items:
+        res, err = analyze_raster(
+            source=item["source"],
+            filename=item["name"],
+            meta_dict=item["meta_dict"],
+            band_map=band_map,
+            ndvi_thresh=float(ndvi_thresh),
+            temp_thresh_f=float(temp_thresh_f),
+            grid_size=int(grid_size),
+        )
+        if err:
+            error_messages.append(err)
+        if res is not None:
+            results.append(res)
+
+    for msg in error_messages:
+        st.error(msg)
+
+    if len(results) < 2:
+        st.warning("At least **two** valid images with sufficient valid data are required for side-by-side comparison.")
+        return
+
+    # Image identity banner
+    st.subheader("Selected Image Metadata")
+    id_df = pd.DataFrame([
+        {
+            "Label": f"Image {i + 1}",
+            "Filename": r["filename"],
+            "Location": r["location"],
+            "Acquisition Date": r["acquisition_date"],
+        }
+        for i, r in enumerate(results)
+    ])
+    st.dataframe(id_df, use_container_width=True, hide_index=True)
+
+    # Common color scales across all compared images (used in both tabs)
+    ndvi_vmin = min(float(np.nanmin(r["ndvi"])) for r in results)
+    ndvi_vmax = max(float(np.nanmax(r["ndvi"])) for r in results)
+    if math.isclose(ndvi_vmin, ndvi_vmax):
+        ndvi_vmin, ndvi_vmax = -1.0, 1.0
+
+    temp_vmin = min(float(np.nanmin(r["temp_f"])) for r in results)
+    temp_vmax = max(float(np.nanmax(r["temp_f"])) for r in results)
+    if math.isclose(temp_vmin, temp_vmax):
+        temp_vmin, temp_vmax = temp_vmin - 1.0, temp_vmax + 1.0
+
+    tab_comp, tab_detail = st.tabs(["Comparison View", "Individual Image Analysis"])
+
+    with tab_comp:
+        st.markdown("### Whole-Image Summary Comparison")
+        comp_df = pd.DataFrame([
+            {
+                "Image": f"{r['filename']} ({r['acquisition_date']})",
+                "Location": r["location"],
+                "Mean NDVI": round(r["mean_ndvi"], 4),
+                f"Veg % (>= {ndvi_thresh:.2f})": round(r["veg_pct"], 2),
+                "Valid NDVI Pixels": f"{r['ndvi_valid_count']:,} ({r['ndvi_valid_pct']:.1f}%)",
+                "Mean Temp (°F)": round(r["mean_temp_f"], 2),
+                f"Temp > {temp_thresh_f:.0f}°F (%)": round(r["hot_pct"], 2),
+                "Valid Temp Pixels": f"{r['temp_valid_count']:,} ({r['temp_valid_pct']:.1f}%)",
+                "Regional Cov(NDVI, °F)": round(r["sample_cov"], 4) if math.isfinite(r["sample_cov"]) else "N/A",
+            }
+            for r in results
+        ])
+        st.dataframe(comp_df, use_container_width=True, hide_index=True)
+
+        # Comparison plot: vegetation % and mean surface temp (°F) across images
+        st.markdown("### Comparison Plot: Vegetation & Surface Temperature")
+        labels = [f"{r['filename']}\n({r['acquisition_date']})" for r in results]
+        x_idx = np.arange(len(results))
+
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.2))
+        ax1.bar(x_idx, [r["veg_pct"] for r in results], color="#2e7d32")
+        ax1.set_title(f"Vegetation Cover (NDVI >= {ndvi_thresh:.2f})")
+        ax1.set_ylabel("Vegetation Area (%)")
+        ax1.set_xticks(x_idx)
+        ax1.set_xticklabels(labels, rotation=15, ha="right", fontsize=8)
+        ax1.set_ylim(0, max(100.0, max(r["veg_pct"] for r in results) * 1.15))
+        ax1.grid(axis="y", linestyle="--", alpha=0.4)
+
+        ax2.bar(x_idx, [r["mean_temp_f"] for r in results], color="#d84315")
+        ax2.set_title("Mean Surface Temperature (°F)")
+        ax2.set_ylabel("Temperature (°F)")
+        ax2.set_xticks(x_idx)
+        ax2.set_xticklabels(labels, rotation=15, ha="right", fontsize=8)
+        ax2.grid(axis="y", linestyle="--", alpha=0.4)
+
+        plt.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
+
+        st.markdown("### Side-by-Side Maps (Shared NDVI & Temperature Scales)")
+        for r in results:
+            st.markdown(f"**{r['filename']}** — *Location:* {r['location']} | *Date:* {r['acquisition_date']}")
+            c_rgb, c_ndvi, c_temp = st.columns(3)
+
+            with c_rgb:
+                st.image(
+                    r["rgb"],
+                    caption="Natural Color (R, G, B; 2–98% stretch; magenta = missing)",
+                    use_container_width=True,
+                )
+            with c_ndvi:
+                draw_map(plt, r["ndvi"], "RdYlGn", ndvi_vmin, ndvi_vmax,
+                         "NDVI (Shared Scale)", "NDVI", (4.2, 3.6))
+            with c_temp:
+                draw_map(plt, r["temp_f"], "inferno", temp_vmin, temp_vmax,
+                         "Surface Temp °F (Shared Scale)", "Temp (°F)", (4.2, 3.6))
+
+    with tab_detail:
+        choice_labels = [f"{i + 1}: {r['filename']} ({r['acquisition_date']})" for i, r in enumerate(results)]
+        selected_idx = st.selectbox(
+            "Select an image for detailed & regional inspection:",
+            range(len(results)),
+            format_func=lambda i: choice_labels[i],
+        )
+        r = results[selected_idx]
+
+        st.markdown(f"### {r['filename']}")
+        st.write(f"**Location:** {r['location']}  |  **Acquisition Date:** {r['acquisition_date']}")
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Mean NDVI", f"{r['mean_ndvi']:.4f}", f"{r['ndvi_valid_pct']:.1f}% valid")
+        m2.metric(f"Veg % (>= {ndvi_thresh:.2f})", f"{r['veg_pct']:.2f}%")
+        m3.metric("Mean Temp (°F)", f"{r['mean_temp_f']:.2f} °F", f"{r['temp_valid_pct']:.1f}% valid")
+        m4.metric(f"Temp > {temp_thresh_f:.0f}°F", f"{r['hot_pct']:.2f}%")
+
+        st.write(
+            f"**Regional Paired Sample Covariance ({grid_size}x{grid_size} grid):** "
+            f"`{r['sample_cov']:.4f}` across `{len(r['reg_ndvi'])}` valid regions."
+        )
+
+        col_left, col_right = st.columns(2)
+        with col_left:
+            st.image(
+                r["rgb"],
+                caption="Natural Color (R, G, B; 2–98% stretch; magenta = missing)",
+                use_container_width=True,
+            )
+        with col_right:
+            fig_s, ax_s = plt.subplots(figsize=(5.2, 4.2))
+            if len(r["reg_ndvi"]) >= 2:
+                ax_s.scatter(r["reg_ndvi"], r["reg_temp"], alpha=0.8, edgecolors="k", linewidths=0.5)
+                ax_s.set_title(f"Regional Mean NDVI vs. Surface Temp ({r['filename']})", fontsize=10)
+                ax_s.grid(True, linestyle="--", alpha=0.4)
+            else:
+                ax_s.text(0.5, 0.5, "Insufficient paired regions for scatter plot", ha="center", va="center")
+            ax_s.set_xlabel("Regional Mean NDVI")
+            ax_s.set_ylabel("Regional Mean Surface Temp (°F)")
+            plt.tight_layout()
+            st.pyplot(fig_s)
+            plt.close(fig_s)
+
+        col_n, col_t = st.columns(2)
+        with col_n:
+            draw_map(plt, r["ndvi"], "RdYlGn", ndvi_vmin, ndvi_vmax,
+                     "NDVI (Shared Scale)", "NDVI", (5.2, 4.2))
+        with col_t:
+            draw_map(plt, r["temp_f"], "inferno", temp_vmin, temp_vmax,
+                     "Surface Temp °F (Shared Scale)", "Temp (°F)", (5.2, 4.2))
+
+
+if __name__ == "__main__":
+    main()

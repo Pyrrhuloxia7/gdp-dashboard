@@ -1,0 +1,4 @@
+location: Phoenix, AZ (33.4484, -112.074)
+acquisition_date: 2025-06-19
+scene_id: LC08_L2SP_037037_20250619_02_T1
+cloud_cover: 0.0
