@@ -5,15 +5,18 @@ $ streamlit run greenspace.py
 import math
 from contextlib import contextmanager
 from pathlib import Path
-import rasterio
-import numpy as np
 
-# Set the title and favicon that appear in the Browser's tab bar.
-st.set_page_config(
-    page_title='Green Space Project',
-    page_icon=':deciduous_tree:', # This is an emoji shortcode. Could be a URL too.
-  
-)
+import numpy as np
+import pandas as pd
+import rasterio
+import streamlit as st
+from rasterio.io import MemoryFile
+from rasterio.warp import transform as warp_transform
+
+# Band order of the supplied five-band GeoTIFFs (1-indexed):
+# 1 = NIR (nir08), 2 = Red, 3 = Green, 4 = Blue, 5 = Surface temperature (lwir11)
+DEFAULT_BANDS = {"nir": 1, "red": 2, "green": 3, "blue": 4, "temp": 5}
+
 
 # ----------------------------------------------------------------------------
 # Metadata helpers
@@ -308,12 +311,11 @@ def draw_map(plt, data, cmap, vmin, vmax, title, cbar_label, figsize):
 BACKGROUND_INFO_MARKDOWN = """
 ## Background Information
 
-Background
+Paste your background information here.
 
-How long does it take for vegetation to recover after a wildfire? One way to approach this question is to examine the Normalized Difference Vegetation Index (NDVI) of satellite imagery from a wildfire site. NDVI is a function of the reflectance of visible red light and near-infrared light, and is used to measure the health and density of foliage. Although NDVI data do not provide a complete picture of biodiversity or other measures of ecosystem health, comparing NDVI measurements from before, immediately following, and many years after a wildfire is an easy and inexpensive way to evaluate the revegetation of an area.
-Unfortunately, the criteria that make a fire ideal for this sort of analysis are relatively precise. The satellite data bands we inspected for this project have only been widely available since 2013, meaning that the decade-long comparison we wanted (plus a “before” photo from the previous year) would only be possible with wildfires between 2014 and 2016. Additionally, we could only consider sites that had experienced no fires since the wildfire in question to avoid areas where long-term revegetation was disrupted. Finally, all wildfires we chose were contained before the end of the summer, so that we could collect a data point from immediately after the fire during the summer months when NDVI is highest, rather than waiting a winter and spring during which new vegetation could grow and decrease the impact of the fire on our data.
-After a considerable amount of searching, we found 3 2015 wildfires which fit all these constraints. The Cape Horn Fire began in northern Idaho on July 5th, 2015 from unknown causes, and was contained in less than two weeks thanks to both official firefighters and 13 homeowners who stayed behind despite evacuation orders and protected all but six houses from the fire. The Sheep Draw Fire also started due to unknown causes and burned throughout March 2015 in northwestern South Dakota. This fire caused concern over its proximity to natural gas wells and associated structures before its containment in early April. It is also the largest fire on this list, burning nearly 14,000 acres of land. The Sockeye Fire was first reported on June 14th, 2015 in Willow, Alaska (near Anchorage), and its cause is highly disputed. A resident couple was suspected of starting the fire with a poorly managed burn pit but was acquitted by jury after a heated trial. 55 homes were destroyed and several sled dogs were killed in the fire before it was contained on July 10th.
-
+### Key Concepts
+* **Green Space & Urban Heat:** Add your context on vegetation cover and land surface temperature.
+* **Data Notes:** Add any notes about your study area, satellite imagery, or methods.
 """
 # ============================================================================
 # END OF BACKGROUND INFORMATION TEXT
