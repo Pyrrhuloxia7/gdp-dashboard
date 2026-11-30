@@ -309,7 +309,7 @@ def draw_map(plt, data, cmap, vmin, vmax, title, cbar_label, figsize):
 # Supports standard Markdown (headings, bullet points, bold text, links, etc.).
 # ============================================================================
 BACKGROUND_INFO_MARKDOWN = """
-## Background
+## Examining NDVI change during and after wildfire
 
 How long does it take for vegetation to recover after a wildfire?
 
