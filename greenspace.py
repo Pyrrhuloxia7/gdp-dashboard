@@ -1,5 +1,5 @@
 """Run this program with the following command:
-$ streamlit run greenspace_app.py
+$ streamlit run greenspace.py
 """
 
 import math
