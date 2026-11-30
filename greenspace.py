@@ -2,8 +2,8 @@ import streamlit as st
 import pandas as pd
 import math
 from pathlib import Path
-import rasterio
 import numpy as np
+import vegetation
 
 # Set the title and favicon that appear in the Browser's tab bar.
 st.set_page_config(
@@ -15,15 +15,6 @@ st.set_page_config(
 # -----------------------------------------------------------------------------
 # Declare some useful functions.
 
-def readimage(filename):
-    dataset = rasterio.open(filename)
-    nir = np.array(dataset.read(1))
-    red = np.array(dataset.read(2))
-    green = np.array(dataset.read(3))
-    blue = np.array(dataset.read(4))
-    surftemp = np.array(dataset.read(5))
-    return nir, red, green, blue, surftemp
-@st.cache_data
 
 def get_gdp_data():
     """Grab GDP data from a CSV file.
