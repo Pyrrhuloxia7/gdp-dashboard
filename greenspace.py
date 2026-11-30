@@ -400,9 +400,9 @@ def main():
     b_temp = st.sidebar.number_input("Surface Temp Band (lwir11)", min_value=1, max_value=10, value=DEFAULT_BANDS["temp"], step=1)
 
     st.sidebar.header("3. Thresholds & Regional Grid")
-    ndvi_thresh = st.sidebar.slider("Vegetation NDVI Threshold (>=)", min_value=-0.2, max_value=0.9, value=0.30, step=0.05)
+    ndvi_thresh = st.sidebar.slider("Vegetation NDVI Threshold (>=)", min_value=-0.2, max_value=0.9, value=0.20, step=0.05)
     temp_thresh_f = st.sidebar.number_input("High Surface Temp Threshold (> °F)", value=120.0, step=5.0)
-    grid_size = st.sidebar.slider("Regional Grid Size (N x N)", min_value=2, max_value=20, value=6, step=1)
+    grid_size = st.sidebar.slider("Regional Grid Size (N x N)", min_value=2, max_value=20, value=10, step=1)
 
     band_map = {
         "red": int(b_red),
