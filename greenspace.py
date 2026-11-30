@@ -329,7 +329,7 @@ def main():
     import matplotlib.pyplot as plt
 
     st.set_page_config(page_title="Green Space Comparison App", layout="wide")
-    st.title("Green Space: Satellite Vegetation & Surface Temperature Comparison")
+    st.title(":green[Green Space: Satellite Vegetation & Surface Temperature Comparison]")
     st.caption(
         "Compare two or more five-band Landsat Collection 2 Level-2 GeoTIFF images across "
         "whole-image metrics and intra-image regional relationships."
