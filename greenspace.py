@@ -319,6 +319,8 @@ Unfortunately, the criteria that make a fire ideal for this sort of analysis are
 
 After a considerable amount of searching, we found 3 2015 wildfires which fit all these constraints. The Cape Horn Fire began in northern Idaho on July 5th, 2015 from unknown causes, and was contained in less than two weeks thanks to both official firefighters and 13 homeowners who stayed behind despite evacuation orders and protected all but six houses from the fire. The Sheep Draw Fire also started due to unknown causes and burned throughout March 2015 in northwestern South Dakota. This fire caused concern over its proximity to natural gas wells and associated structures before its containment in early April. It is also the largest fire on this list, burning nearly 14,000 acres of land. The Sockeye Fire was first reported on June 14th, 2015 in Willow, Alaska (near Anchorage), and its cause is highly disputed. A resident couple was suspected of starting the fire with a poorly managed burn pit but was acquitted by jury after a heated trial. 55 homes were destroyed and several sled dogs were killed in the fire before it was contained on July 10th.
 
+
+
 """
 # ============================================================================
 # END OF BACKGROUND INFORMATION TEXT
@@ -421,6 +423,12 @@ def main():
 
     with tab_bg:
         st.markdown(BACKGROUND_INFO_MARKDOWN)
+        st.divider()  # Optional horizontal line to separate sections
+
+# Smaller References Section
+        st.subheader("References")
+        st.caption("1. Smith, J. (2024). *Example Study Title*. Journal of Data Science.")
+        st.caption("2. Doe, A. & Lee, B. (2025). *Another Reference Paper*. Nature.")
 
     results = []
     error_messages = []
