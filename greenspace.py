@@ -427,9 +427,13 @@ def main():
 
 # Smaller References Section
         st.subheader("References")
-        st.caption("1. Smith, J. (2024). *Example Study Title*. Journal of Data Science.")
-        st.caption("2. Doe, A. & Lee, B. (2025). *Another Reference Paper*. Nature.")
-
+        st.caption("1. Butteri, P. (2015). Incident summary: Sockeye fire. https://fire.ak.blm.gov/content/aicc/team_left/03.%20Alaska%20CIMT%20Incident%20Archive/Alaska%20IMT%20Incident%20Summaries/2014-2018%20Summaries/2015%20Sockeye%20Summary.pdf")
+        st.caption("2. Caldwell, S. (2017, May 14). Jury finds Anchorage couple not guilty in Sockeye fire case. Anchorage Daily News. https://www.adn.com/alaska-news/2017/05/12/court-rules-anchorage-couple-not-guilty-in-2015-sockeye-fire-case/")
+        st.caption("3. FireFootprint. (n.d.). United States historical wildfire perimeters. FireFootprint. Retrieved November 28, 2026, from https://firefootprint.com/")
+        st.caption("4. Liberto, T. (2015, July 24). Wildfires burn up Western North America | NOAA climate.Gov. Www.Climate.Gov. https://www.climate.gov/news-features/event-tracker/wildfires-burn-western-north-america")
+        st.caption("5. SDPB, Ray, C. M., & Published March 31, 2015 at 11:23 AM CDT. (2015, March 31). Sheep draw fire threatens gas Wells. SDPB South Dakota Public Broadcasting. SDPB. https://www.sdpb.org/news/2015-03-31/sheep-draw-fire-threatens-gas-wells")
+        st.caption("6. Sockeye fire. (2026). In Wikipedia. https://en.wikipedia.org/w/index.php?title=Sockeye_Fire&oldid=1361964477")
+        st.caption("7. Vogel, R. B. (2016, January). Remembering the 2015 cape horn fire – cape horn estates – a gated community in Bayview, Idaho. Capehornestates.Com. https://capehornestates.com/remembering-the-2015-cape-horn-fire/")
     results = []
     error_messages = []
     ready_for_comparison = False
