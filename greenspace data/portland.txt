@@ -1,0 +1,4 @@
+location: Portland, OR (45.5152, -122.6784)
+acquisition_date: 2025-07-12
+scene_id: LC09_L2SP_046028_20250712_02_T1
+cloud_cover: 0.27
