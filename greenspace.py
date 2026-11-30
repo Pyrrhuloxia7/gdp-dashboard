@@ -416,7 +416,7 @@ def main():
         return
 
     tab_bg, tab_comp, tab_detail = st.tabs(
-        ["Background Information", "Comparison View", "Individual Image Analysis"]
+        ["Wildfire NDVI Analysis", "Comparison View", "Individual Image Analysis"]
     )
 
     with tab_bg:
