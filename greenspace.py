@@ -81,7 +81,6 @@ def extract_image_identity(source, filename: str, meta_dict: dict) -> dict:
         or meta_dict.get("date")
         or meta_dict.get("acquired")
     )
-
     refl_scale = _as_float(meta_dict.get("refl_scale"), 2.75e-5)
     refl_offset = _as_float(meta_dict.get("refl_offset"), -0.2)
     temp_scale = _as_float(meta_dict.get("temp_scale"), 0.00341802)
@@ -93,7 +92,11 @@ def extract_image_identity(source, filename: str, meta_dict: dict) -> dict:
             if not location:
                 location = tags.get("LOCATION") or tags.get("SITE") or tags.get("PLACE")
             if not acq_date:
-                acq_date = tags.get("ACQUISITION_DATE") or tags.get("DATE") or tags.get("DATETIME")
+                acq_date = (
+                    tags.get("ACQUISITION_DATE")
+                    or tags.get("DATE")
+                    or tags.get("DATETIME")
+                )
             if "refl_scale" not in meta_dict and "REFL_SCALE" in tags:
                 refl_scale = _as_float(tags["REFL_SCALE"], refl_scale)
             if "refl_offset" not in meta_dict and "REFL_OFFSET" in tags:
@@ -131,13 +134,13 @@ def stretch_rgb_2_98(red: np.ndarray, green: np.ndarray, blue: np.ndarray) -> np
     """
     Build an RGB image with channels in (R, G, B) order.
     Per channel, stretch valid pixels from the 2nd percentile -> 0 to the 98th percentile -> 255,
-    clip to [0, 255], convert to uint8, handle zero contrast safely, and render missing RGB
-    pixels in bright magenta (255, 0, 255) so they stand out. Display only.
+    clip to [0, 255], convert to uint8, handle zero contrast safely, and render missing RGB pixels
+    in bright magenta (255, 0, 255) so they stand out. Display only.
     """
     rgb_stack = np.stack([red, green, blue], axis=-1).astype(np.float64)
     missing_mask = ~np.all(np.isfinite(rgb_stack), axis=-1)
-
     out = np.zeros_like(rgb_stack, dtype=np.float64)
+
     for c in range(3):
         ch = rgb_stack[:, :, c]
         valid = ch[np.isfinite(ch) & (~missing_mask)]
@@ -153,7 +156,6 @@ def stretch_rgb_2_98(red: np.ndarray, green: np.ndarray, blue: np.ndarray) -> np
 
     out = np.nan_to_num(out, nan=0.0, posinf=255.0, neginf=0.0)
     uint8_img = np.clip(np.rint(out), 0, 255).astype(np.uint8)
-
     uint8_img[missing_mask] = (255, 0, 255)
     return uint8_img
 
