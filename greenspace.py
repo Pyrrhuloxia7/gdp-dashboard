@@ -1,5 +1,5 @@
 """Run this program with the following command:
-$ streamlit run greenspace.py
+$ streamlit run greenspace_app.py
 """
 
 import math
@@ -303,7 +303,149 @@ def draw_map(plt, data, cmap, vmin, vmax, title, cbar_label, figsize):
     st.pyplot(fig)
     plt.close(fig)
 
+# ----------------------------------------------------------------------------
+# Built-in Cape Horn case study (shown in the Wildfire NDVI Analysis tab)
+# ----------------------------------------------------------------------------
+CASE_STUDY_DIR = Path("data")  # folder that holds the five GeoTIFFs; change if needed
 
+# Listed in chronological order. Location/date are used only if the file has no
+# companion .txt metadata or GeoTIFF tags supplying them.
+CASE_STUDY_FILES = [
+    {"file": "cape_horn_before_2014_08.tif", "title": "Before (2014)",
+     "location": "Cape Horn Fire, ID (Before)", "date": "2014-08-27"},
+    {"file": "cape_horn_immediate_2015_08.tif", "title": "Immediate (2015)",
+     "location": "Cape Horn Fire, ID (Immediate)", "date": "2015-08-05"},
+    {"file": "cape_horn_1yr_2016_08.tif", "title": "1 year (2016)",
+     "location": "Cape Horn Fire, ID (1 year)", "date": "2016-08-16"},
+    {"file": "cape_horn_5yr_2020_08.tif", "title": "5 years (2020)",
+     "location": "Cape Horn Fire, ID (5 years)", "date": "2020-08-02"},
+    {"file": "cape_horn_10yr_2025_08.tif", "title": "10 years (2025)",
+     "location": "Cape Horn Fire, ID (10 years)", "date": "2025-08-24"},
+]
+
+
+@st.cache_data(show_spinner="Analyzing Cape Horn case-study images...")
+def load_case_study(dir_str, band_map, ndvi_thresh, temp_thresh_f, grid_size):
+    """Analyze the five built-in GeoTIFFs (cached so reruns stay fast)."""
+    results, errors = [], []
+    for spec in CASE_STUDY_FILES:
+        path = Path(dir_str) / spec["file"]
+        if not path.exists():
+            errors.append(f"**{spec['file']}**: file not found in `{dir_str}`.")
+            continue
+        meta = parse_metadata_text(path.with_suffix(".txt"))
+        meta.setdefault("location", spec["location"])
+        meta.setdefault("acquisition_date", spec["date"])
+        res, err = analyze_raster(
+            source=path,
+            filename=spec["file"],
+            meta_dict=meta,
+            band_map=band_map,
+            ndvi_thresh=ndvi_thresh,
+            temp_thresh_f=temp_thresh_f,
+            grid_size=grid_size,
+        )
+        if err:
+            errors.append(err)
+        if res is not None:
+            res["title"] = spec["title"]
+            results.append(res)
+    return results, errors
+
+
+def render_case_study(plt, band_map, ndvi_thresh, temp_thresh_f, grid_size):
+    """Comparison plot, side-by-side maps, and per-image NDVI vs. temperature scatters."""
+    st.subheader("Cape Horn Fire: Results")
+    results, errors = load_case_study(
+        str(CASE_STUDY_DIR), band_map, float(ndvi_thresh), float(temp_thresh_f), int(grid_size)
+    )
+    for msg in errors:
+        st.error(msg)
+    if not results:
+        st.info(f"Place the case-study GeoTIFFs in `{CASE_STUDY_DIR}` to display results here.")
+        return
+
+    # Shared color scales across all images
+    ndvi_vmin = min(float(np.nanmin(r["ndvi"])) for r in results)
+    ndvi_vmax = max(float(np.nanmax(r["ndvi"])) for r in results)
+    if math.isclose(ndvi_vmin, ndvi_vmax):
+        ndvi_vmin, ndvi_vmax = -1.0, 1.0
+    temp_vmin = min(float(np.nanmin(r["temp_f"])) for r in results)
+    temp_vmax = max(float(np.nanmax(r["temp_f"])) for r in results)
+    if math.isclose(temp_vmin, temp_vmax):
+        temp_vmin, temp_vmax = temp_vmin - 1.0, temp_vmax + 1.0
+
+    # --- Comparison plot ---
+    st.markdown("### Comparison Plot: Vegetation & Surface Temperature")
+    labels = [f"{r['filename']}\n({r['acquisition_date']})" for r in results]
+    x_idx = np.arange(len(results))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.2))
+
+    ax1.bar(x_idx, [r["veg_pct"] for r in results], color="#2e7d32")
+    ax1.set_title(f"Vegetation Cover (NDVI >= {ndvi_thresh:.2f})")
+    ax1.set_ylabel("Vegetation Area (%)")
+    ax1.set_xticks(x_idx)
+    ax1.set_xticklabels(labels, rotation=15, ha="right", fontsize=8)
+    ax1.set_ylim(0, max(100.0, max(r["veg_pct"] for r in results) * 1.15))
+    ax1.grid(axis="y", linestyle="--", alpha=0.4)
+
+    ax2.bar(x_idx, [r["mean_temp_f"] for r in results], color="#d84315")
+    ax2.set_title("Mean Surface Temperature (°F)")
+    ax2.set_ylabel("Temperature (°F)")
+    ax2.set_xticks(x_idx)
+    ax2.set_xticklabels(labels, rotation=15, ha="right", fontsize=8)
+    ax2.grid(axis="y", linestyle="--", alpha=0.4)
+
+    plt.tight_layout()
+    st.pyplot(fig)
+    plt.close(fig)
+
+    # --- Side-by-side maps ---
+    st.markdown("### Side-by-Side Maps (Shared NDVI & Temperature Scales)")
+    for r in results:
+        st.markdown(f"**{r['filename']}** — *Location:* {r['location']} | *Date:* {r['acquisition_date']}")
+        c_rgb, c_ndvi, c_temp = st.columns(3)
+        with c_rgb:
+            st.image(
+                r["rgb"],
+                caption="Natural Color (R, G, B; 2–98% stretch; magenta = missing)",
+                use_container_width=True,
+            )
+        with c_ndvi:
+            draw_map(plt, r["ndvi"], "RdYlGn", ndvi_vmin, ndvi_vmax, "NDVI (Shared Scale)", "NDVI", (4.2, 3.6))
+        with c_temp:
+            draw_map(plt, r["temp_f"], "inferno", temp_vmin, temp_vmax, "Surface Temp °F (Shared Scale)", "Temp (°F)", (4.2, 3.6))
+
+    # --- Individual regional mean NDVI vs. surface temperature ---
+    st.markdown("### Regional Mean NDVI vs. Surface Temperature (Each Image)")
+    st.caption(f"Each point is one cell of the {grid_size}x{grid_size} grid. Axes are shared across images.")
+    all_x = np.concatenate([r["reg_ndvi"] for r in results if len(r["reg_ndvi"])] or [np.array([0.0, 1.0])])
+    all_y = np.concatenate([r["reg_temp"] for r in results if len(r["reg_temp"])] or [np.array([0.0, 1.0])])
+    xpad = 0.05 * max(float(all_x.max() - all_x.min()), 1e-6)
+    ypad = 0.05 * max(float(all_y.max() - all_y.min()), 1e-6)
+    xlim = (float(all_x.min()) - xpad, float(all_x.max()) + xpad)
+    ylim = (float(all_y.min()) - ypad, float(all_y.max()) + ypad)
+
+    for i in range(0, len(results), 3):
+        cols = st.columns(3)
+        for col, r in zip(cols, results[i:i + 3]):
+            with col:
+                fig_s, ax_s = plt.subplots(figsize=(4.4, 3.8))
+                if len(r["reg_ndvi"]) >= 2:
+                    ax_s.scatter(r["reg_ndvi"], r["reg_temp"], alpha=0.8, edgecolors="k", linewidths=0.5)
+                    ax_s.set_xlim(*xlim)
+                    ax_s.set_ylim(*ylim)
+                    ax_s.grid(True, linestyle="--", alpha=0.4)
+                else:
+                    ax_s.text(0.5, 0.5, "Insufficient paired regions", ha="center", va="center")
+                ax_s.set_title(f"{r['title']} ({r['acquisition_date']})", fontsize=10)
+                ax_s.set_xlabel("Regional Mean NDVI")
+                ax_s.set_ylabel("Regional Mean Surface Temp (°F)")
+                plt.tight_layout()
+                st.pyplot(fig_s)
+                plt.close(fig_s)
+                cov = r["sample_cov"]
+                st.caption(f"Regional Cov(NDVI, °F): {cov:.4f}" if math.isfinite(cov) else "Regional Cov: N/A")
 # ============================================================================
 # PASTE YOUR BACKGROUND INFORMATION TEXT BELOW
 # Supports standard Markdown (headings, bullet points, bold text, links, etc.).
@@ -333,7 +475,7 @@ After a considerable amount of searching, we found 3 2015 wildfires which fit al
 def main():
     import matplotlib.pyplot as plt
 
-    st.set_page_config(page_title="Green Space Comparison App", layout="wide", page_icon=":deciduous-tree:")
+    st.set_page_config(page_title="Green Space Comparison App", layout="wide")
     st.title(":green[Green Space: Satellite Vegetation & Surface Temperature Comparison]")
     st.caption(
         "Compare two or more five-band Landsat Collection 2 Level-2 GeoTIFF images across "
@@ -423,7 +565,14 @@ def main():
 
     with tab_bg:
         st.markdown(BACKGROUND_INFO_MARKDOWN)
-        st.divider()  # Optional horizontal line to separate sections
+        st.divider()
+
+        render_case_study(plt, band_map, ndvi_thresh, temp_thresh_f, grid_size)
+        st.divider()
+
+        # Smaller References Section
+        st.subheader("References")
+        # ... keep all your existing st.caption(...) reference lines unchanged ...
 
 # Smaller References Section
         st.subheader("References")
